@@ -17,7 +17,9 @@ import { readingSpeed, readingStreak, todayStats } from '@/lib/progress';
 import { pageFor } from '@/lib/rag';
 import { snippet } from '@/lib/search';
 import { ACCENTS, useSettings, type ReaderTheme } from '@/lib/settings';
-import type { Book, ChapterContent, HighlightColor, Locator } from '@/lib/types';
+import type { Book, Chapter, ChapterContent, HighlightColor, Locator } from '@/lib/types';
+import { AiUnavailable, type BookInsight } from '@/lib/ai';
+import { generateBookInsight, insightKey } from '@/lib/insight';
 import { downloadBook } from '@/lib/cloudFiles';
 
 const THEMES: Record<ReaderTheme, { label: string; bg: string; fg: string }> = {
@@ -53,6 +55,13 @@ function Reader({ id }: { id: string }) {
   const [footnote, setFootnote] = useState<string | null>(null);
   const [toast, setToast] = useState('');
   const [tts, setTts] = useState(false);
+  /* Тулбар сверху и полоса глав снизу прячутся во время чтения: при прокрутке вниз и листании; возвращаются при прокрутке вверх и по тапу. */
+  const [chromeOn, setChromeOn] = useState(true);
+  const [bars, setBars] = useState({ top: 56, bottom: 44 });
+  const headerRef = useRef<HTMLElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
+  const lastTop = useRef(0);
+  const barsRef = useRef({ top: 56, bottom: 44 });
   const [findQ, setFindQ] = useState('');
   const [findHits, setFindHits] = useState<{ chapter: number; offset: number; text: string }[]>([]);
   const [flash, setFlash] = useState<{ chapter: number; start: number; end: number } | null>(null);
@@ -148,7 +157,7 @@ function Reader({ id }: { id: string }) {
     if (paged) {
       const x = rect.left - vp.getBoundingClientRect().left + vp.scrollLeft + 1;
       vp.scrollLeft = Math.floor(x / step()) * step();
-    } else sc.scrollTop += rect.top - sc.getBoundingClientRect().top - 28;
+    } else sc.scrollTop += rect.top - sc.getBoundingClientRect().top - barsRef.current.top - 20;
   }, [paged, step]);
 
   /* ── Замер позиции: смещение текста у верхнего края (локатор) и у нижнего (дочитано до) ── */
@@ -174,8 +183,11 @@ function Reader({ id }: { id: string }) {
       const tr = text.getBoundingClientRect();
       const max = Math.max(1, sc.scrollHeight - sc.clientHeight);
       const atEnd = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 3;
-      top = sc.scrollTop <= 1 ? 0 : offsetFromPoint(text, tr.left + 8, Math.max(sr.top, tr.top) + 10);
-      bottom = atEnd ? len : offsetFromPoint(text, tr.left + 8, Math.min(sr.bottom, tr.bottom) - 10);
+      // Читаемая область — между тулбаром и полосой глав, которые лежат поверх текста.
+      const viewTop = sr.top + barsRef.current.top;
+      const viewBottom = sr.bottom - barsRef.current.bottom;
+      top = sc.scrollTop <= 1 ? 0 : offsetFromPoint(text, tr.left + 8, Math.max(viewTop, tr.top) + 10);
+      bottom = atEnd ? len : offsetFromPoint(text, tr.left + 8, Math.min(viewBottom, tr.bottom) - 10);
       if (top < 0) top = Math.round((sc.scrollTop / max) * len);
       if (bottom < 0) bottom = Math.round(Math.min(1, (sc.scrollTop + sc.clientHeight) / sc.scrollHeight) * len);
     }
@@ -333,6 +345,7 @@ function Reader({ id }: { id: string }) {
       if (dir > 0 && vp.scrollLeft >= max - 2) return jump({ chapter: loc.chapter + 1, offset: 0 });
       if (dir < 0 && vp.scrollLeft <= 2) return jump({ chapter: loc.chapter - 1, offset: 'end' });
       vp.scrollLeft = Math.round((vp.scrollLeft + dir * step()) / step()) * step();
+      setChromeOn(false);
       measure();
     } else {
       if (dir > 0 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 3) return jump({ chapter: loc.chapter + 1, offset: 0 });
@@ -353,6 +366,21 @@ function Reader({ id }: { id: string }) {
     if (wide) st.set('panelOpen', true);
     else setDrawer('panel');
   }, [wide, st]);
+
+  useEffect(() => {
+    const ro = new ResizeObserver(() => {
+      const next = { top: headerRef.current?.offsetHeight ?? 56, bottom: footerRef.current?.offsetHeight ?? 44 };
+      barsRef.current = next;
+      setBars((b) => (b.top === next.top && b.bottom === next.bottom ? b : next));
+    });
+    if (headerRef.current) ro.observe(headerRef.current);
+    if (footerRef.current) ro.observe(footerRef.current);
+    return () => ro.disconnect();
+  });
+
+  // Пока открыто меню выделения, панель или диалог — тулбар не прячем.
+  const keepChrome = !!sel || !!markMenu || !!drawer;
+  const showChrome = chromeOn || keepChrome;
 
   /* ── Горячие клавиши ── */
   useEffect(() => {
@@ -548,9 +576,14 @@ function Reader({ id }: { id: string }) {
     : { position: 'fixed', left: 8, right: 8, bottom: 72, zIndex: 40 };
 
   return (
-    <div className="flex flex-col" style={{ height: '100dvh' }}>
+    <div className="relative overflow-hidden" style={{ height: '100dvh' }}>
       {/* Верхняя панель */}
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-3 py-2 md:px-5">
+      <header
+        ref={headerRef}
+        onFocus={() => setChromeOn(true)}
+        className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-bg px-3 py-2 md:px-5"
+        style={{ transform: showChrome ? 'none' : 'translateY(-100%)', transition: 'transform var(--t-med) var(--ease)' }}
+      >
         <Link href="/" className="icon-btn" aria-label="Назад на полку"><ArrowLeft size={18} aria-hidden /></Link>
         <div className="min-w-0 flex-1">
           <h1 className="truncate font-display text-[15px] font-semibold md:text-[17px]">{book.title}</h1>
@@ -588,11 +621,11 @@ function Reader({ id }: { id: string }) {
         </div>
       </header>
 
-      <div className="relative flex min-h-0 flex-1">
+      <div className="absolute inset-0 flex">
         {!wide && drawer && <button type="button" aria-label="Закрыть панель" className="fixed inset-0 z-20 bg-black/60" onClick={() => setDrawer(null)} />}
 
         {progressShown && (
-          <aside aria-label="Прогресс" className={`flex-none border-r border-line bg-bg-2 ${wide ? '' : 'fixed inset-y-0 left-0 z-30'}`} style={{ width: 300, maxWidth: '88vw' }}>
+          <aside aria-label="Прогресс" className={`flex-none border-r border-line bg-bg-2 ${wide ? '' : 'fixed inset-y-0 left-0 z-30'}`} style={{ width: 300, maxWidth: '88vw', paddingTop: wide ? bars.top : 0, paddingBottom: wide ? bars.bottom : 0 }}>
             <ProgressSidebar book={book} rows={rows} speed={speed} highlights={highlights} notes={notes} today={today} streak={streak} currentLeft={chapterLeft} onGo={openChapter} />
           </aside>
         )}
@@ -601,8 +634,29 @@ function Reader({ id }: { id: string }) {
         <div
           ref={scroller}
           className="min-w-0 flex-1"
-          style={{ overflowY: paged || book.kind !== 'text' ? (book.kind === 'text' ? 'hidden' : 'auto') : 'auto', padding: book.kind === 'text' ? (wide ? '28px 24px' : '12px 8px') : 0 }}
-          onScroll={() => !paged && measure()}
+          style={{
+            overflowY: paged || book.kind !== 'text' ? (book.kind === 'text' ? 'hidden' : 'auto') : 'auto', overflowX: 'hidden',
+            paddingLeft: book.kind === 'text' ? (wide ? 24 : 8) : 0,
+            paddingRight: book.kind === 'text' ? (wide ? 24 : 8) : 0,
+            // место под тулбар и полосу глав: начало и конец главы ими не закрыты
+            paddingTop: (book.kind === 'text' ? (wide ? 28 : 12) : 0) + bars.top,
+            paddingBottom: (book.kind === 'text' ? (wide ? 28 : 12) : 0) + bars.bottom,
+          }}
+          onScroll={(e) => {
+            if (!paged) measure();
+            const top = e.currentTarget.scrollTop;
+            const d = top - lastTop.current;
+            if (d > 12 && top > 80) setChromeOn(false);
+            else if (d < -12) setChromeOn(true);
+            if (Math.abs(d) > 12) lastTop.current = top;
+          }}
+          onClick={(e) => {
+            // Тап по тексту показывает или прячет тулбар (но не по ссылке, выделению и кнопкам).
+            const t = e.target as HTMLElement;
+            if (t.closest('button, a, input, select, mark, [role="toolbar"]')) return;
+            if (!window.getSelection()?.isCollapsed) return;
+            setChromeOn((v) => !v);
+          }}
           onTouchStart={(e) => {
             const t = e.touches[0]!;
             (scroller.current as HTMLDivElement & { _t?: { x: number; y: number } })._t = { x: t.clientX, y: t.clientY };
@@ -635,6 +689,7 @@ function Reader({ id }: { id: string }) {
                 height: paged ? '100%' : undefined, minHeight: paged ? undefined : '100%',
               }}
             >
+              {loc.chapter === 0 && <AiIntro book={book} chapters={chapters} />}
               <p className="mb-6 font-mono text-[11px] uppercase tracking-[0.12em]" style={{ opacity: 0.7 }}>
                 {[parent?.title, chapter.title].filter(Boolean).join(' · ')}
               </p>
@@ -662,14 +717,19 @@ function Reader({ id }: { id: string }) {
         </div>
 
         {panelShown && (
-          <aside aria-label="ИИ-толкователь и заметки" className={`flex-none border-l border-line bg-bg ${wide ? '' : 'fixed inset-y-0 right-0 z-30'}`} style={{ width: 380, maxWidth: '92vw' }}>
+          <aside aria-label="ИИ-толкователь и заметки" className={`flex-none border-l border-line bg-bg ${wide ? '' : 'fixed inset-y-0 right-0 z-30'}`} style={{ width: 380, maxWidth: '92vw', paddingTop: wide ? bars.top : 0, paddingBottom: wide ? bars.bottom : 0 }}>
             <SidePanel ref={panel} book={book} chapter={chapter} locator={loc} page={page} notes={notes} onJump={jump} />
           </aside>
         )}
       </div>
 
       {/* Сегментированная полоса глав */}
-      <footer className="border-t border-line px-4 md:px-6">
+      <footer
+        ref={footerRef}
+        onFocus={() => setChromeOn(true)}
+        className="absolute inset-x-0 bottom-0 z-20 border-t border-line bg-bg px-4 md:px-6"
+        style={{ transform: showChrome ? 'none' : 'translateY(100%)', transition: 'transform var(--t-med) var(--ease)', paddingBottom: 'env(safe-area-inset-bottom)' }}
+      >
         <SegmentBar rows={rows} onGo={openChapter}
           label={`${bookPct}%${book.kind === 'text' && bookPct < 100 ? ` · ${leftLabel(charsLeft(rows), speed)} до конца` : ''}`} />
       </footer>
@@ -702,6 +762,12 @@ function Reader({ id }: { id: string }) {
             showPanel();
             window.setTimeout(() => panel.current?.ask('Переведи это место на русский; если оно уже по-русски — на английский', s.text), 60);
           }}>Перевести</button>
+          <button type="button" className="pill pill-sm pill-ghost" onClick={() => {
+            const s = sel;
+            void navigator.clipboard?.writeText(s.text).then(() => say('Скопировано'), () => say('Браузер не дал скопировать — зажми текст и выбери «Копировать»'));
+            window.getSelection()?.removeAllRanges();
+            setSel(null);
+          }}>Копировать</button>
           <button type="button" className="icon-btn" style={{ border: 0 }} aria-label="Выделить цветом" onClick={() => void mark('accent')}>
             <i aria-hidden style={{ width: 16, height: 16, borderRadius: '50%', background: 'var(--accent)' }} />
           </button>
@@ -874,6 +940,56 @@ function AudioView({ bookId, start, onTime }: { bookId: string; start: number; o
           }} />
       )}
     </div>
+  );
+}
+
+/** ИИ-введение перед первой главой: суть книги, о чём она и три главные идеи. Готовится один раз и хранится. */
+function AiIntro({ book, chapters }: { book: Book; chapters: Chapter[] }) {
+  const insight = useLiveQuery(async () => (await db.insights.get(insightKey(book.id))) ?? null, [book.id]);
+  const hidden = useLiveQuery(async () => !!(await db.meta.get(`introHidden:${book.id}`)), [book.id]);
+  const [state, setState] = useState<'idle' | 'busy' | 'no-ai' | 'error'>('idle');
+  const [open, setOpen] = useState(false);
+  if (insight === undefined || hidden === undefined) return null;
+  const data = insight?.content as BookInsight | undefined;
+  const hide = (): void => void db.meta.put({ key: `introHidden:${book.id}`, value: true });
+  if (hidden && !open) {
+    return (
+      <button type="button" className="mb-6 self-start font-mono text-[11px] uppercase tracking-[0.12em] underline underline-offset-4" style={{ opacity: 0.75, minHeight: 44 }} onClick={() => setOpen(true)}>
+        ● Введение ИИ
+      </button>
+    );
+  }
+  const run = (): void => {
+    setState('busy');
+    void generateBookInsight(book, chapters).then(() => setState('idle')).catch((e: unknown) => setState(e instanceof AiUnavailable ? 'no-ai' : 'error'));
+  };
+  return (
+    <section aria-label="Введение ИИ" className="mb-8 border-b pb-6 font-sans" style={{ borderColor: 'currentColor', borderBottomWidth: 1, opacity: 0.95 }}>
+      <div className="flex items-center justify-between gap-3">
+        <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.12em]">● Введение ИИ</p>
+        <button type="button" className="font-mono text-[11px] uppercase tracking-[0.12em] underline underline-offset-4" style={{ minHeight: 44 }}
+          onClick={() => { setOpen(false); hide(); }}>Скрыть</button>
+      </div>
+      {data ? (
+        <>
+          <p className="mt-2 font-display text-[22px] font-semibold leading-tight">{data.oneLiner}</p>
+          <p className="mt-3 text-[15px] leading-relaxed">{data.summary}</p>
+          <ol className="mt-3 grid gap-2 text-[14px]">
+            {data.ideas?.map((idea, i) => <li key={i}><strong>{String(i + 1).padStart(2, '0')} · {idea.title}.</strong> {idea.text}</li>)}
+          </ol>
+          <Link href={`/book?id=${book.id}`} className="mt-3 inline-flex min-h-[44px] items-center text-[14px] underline underline-offset-4">Персонажи, контекст эпохи, спорные места →</Link>
+        </>
+      ) : state === 'busy' ? (
+        <p className="mt-2 text-[15px]">ИИ читает книгу и пишет введение… Это займёт около минуты.</p>
+      ) : state === 'no-ai' ? (
+        <p className="mt-2 text-[15px]">ИИ не подключён: на сайте не задан ключ ANTHROPIC_API_KEY. Добавь его в Cloudflare (Settings → Variables and secrets), и введение появится.</p>
+      ) : (
+        <>
+          <p className="mt-2 text-[15px]">{state === 'error' ? 'ИИ не ответил. Попробуй ещё раз.' : 'О чём эта книга, почему она важна и на что обратить внимание — коротко, до начала чтения, без спойлеров.'}</p>
+          <button type="button" className="pill pill-sm mt-3" style={{ color: 'inherit', borderColor: 'currentColor' }} onClick={run}>Получить введение</button>
+        </>
+      )}
+    </section>
   );
 }
 

@@ -7,8 +7,9 @@ import { AnswerBlock, useAsk } from '@/components/Ask';
 import { inkOn } from '@/components/home/Spines';
 import { chapterRows, type ChapterRow } from '@/components/reader/model';
 import { SegmentBar } from '@/components/reader/SegmentBar';
-import { addFlashcard, deleteBook, moveBook, reviewFlashcard } from '@/lib/actions';
+import { deleteBook, moveBook, reviewFlashcard } from '@/lib/actions';
 import { AiUnavailable, generate, type BookInsight } from '@/lib/ai';
+import { generateBookInsight } from '@/lib/insight';
 import { BASE } from '@/lib/base';
 import { db } from '@/lib/db';
 import { download } from '@/lib/export';
@@ -20,17 +21,6 @@ import type { Book, Chapter, Flashcard } from '@/lib/types';
 
 const TABS = [['summary', 'Суть'], ['characters', 'Персонажи'], ['context', 'Контекст эпохи'], ['debates', 'Спорные места'], ['cards', 'Карточки']] as const;
 type Tab = (typeof TABS)[number][0];
-
-/** Выдержки для толкования: начало каждой главы, пока не наберётся лимит. */
-async function excerpts(bookId: string, chapters: Chapter[]): Promise<string> {
-  const per = Math.max(600, Math.min(4000, Math.floor(100_000 / Math.max(1, chapters.length))));
-  let out = '';
-  for (const c of chapters) {
-    const content = await db.contents.get([bookId, c.order]);
-    if (content?.text.trim()) out += `### ${c.title}\n${content.text.slice(0, per)}\n\n`;
-  }
-  return out;
-}
 
 function Insight({ book, chapters }: { book: Book; chapters: Chapter[] }) {
   const key = `${book.id}:book`;
@@ -47,10 +37,7 @@ function Insight({ book, chapters }: { book: Book; chapters: Chapter[] }) {
     setBusy(true);
     setError('');
     try {
-      const res = await generate<BookInsight>({ kind: 'book', title: book.title, author: book.author, excerpts: await excerpts(book.id, chapters) });
-      await db.insights.put({ key, bookId: book.id, section: 'summary', content: res.data, model: res.model, createdAt: Date.now() });
-      const old = (await db.flashcards.where('bookId').equals(book.id).toArray()).filter((c) => !c.noteId);
-      if (!old.length) for (const c of res.data.cards ?? []) await addFlashcard(c.front, c.back, book.id);
+      await generateBookInsight(book, chapters);
     } catch (e) {
       setError(e instanceof AiUnavailable ? '' : e instanceof Error ? e.message : 'Ошибка');
       if (e instanceof AiUnavailable) setAiReady(false);

@@ -10,6 +10,9 @@
   ::selection { background: var(--accent); color: var(--ink); }
   a { color: inherit; }
   button, input, select, textarea { font: inherit; color: inherit; }
+  /* iPhone увеличивает страницу при фокусе на поле с шрифтом меньше 16px — вёрстка «съезжает». */
+  @media (max-width: 767px) { input, select, textarea { font-size: 16px !important; } }
+  html, body { overflow-x: clip; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; scroll-behavior: auto !important; }
   }
@@ -83,7 +86,11 @@
   .skip:not(:focus) { left: -9999px; }
 
   /* Текст книги */
-  .book-text { font-family: var(--book-font, var(--font-book)); font-size: var(--book-size, 19px); line-height: var(--book-lh, 1.65); overflow-wrap: break-word; hyphens: auto; }
+  /* Текст книги никогда не шире колонки: длинные слова переносятся, таблицы и код прокручиваются внутри себя. */
+  .book-text { font-family: var(--book-font, var(--font-book)); font-size: var(--book-size, 19px); line-height: var(--book-lh, 1.65); overflow-wrap: anywhere; hyphens: auto; max-width: 100%; }
+  .book-text * { max-width: 100%; }
+  .book-text pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85em; }
+  .book-text table { display: block; overflow-x: auto; width: max-content; }
   .book-text p { margin: 0 0 0.9em; }
   .book-text h1, .book-text h2, .book-text h3, .book-text h4 { font-family: var(--font-ui); font-weight: 600; line-height: 1.25; margin: 1.4em 0 0.6em; }
   .book-text h1, .book-text h2 { font-size: 1.35em; }
