@@ -135,5 +135,39 @@ export async function downloadBook(book: Book, onStep?: (s: DownloadStep) => voi
     window.clearInterval(poll);
   }
   await db.meta.put({ key: `cloud:${book.hash}`, value: Date.now() });
+  if (book.scan) {
+    onStep?.({ stage: 'open', message: 'Подтягиваю распознанный текст' });
+    await (await import('./ocr')).ensureScanText(book.id);
+  }
   return null;
+}
+
+/* ── Распознанный текст сканов: тоже в облаке, чтобы другое устройство не распознавало книгу заново ── */
+
+const ocrPath = (userId: string, book: Pick<Book, 'hash'>): string => `${userId}/${book.hash}.ocr.json.gz`;
+
+async function gzip(text: string): Promise<Blob> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Response(stream).blob();
+}
+async function gunzip(blob: Blob): Promise<string> {
+  return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+
+export async function uploadOcr(book: Book, pages: unknown): Promise<void> {
+  const s = await session();
+  if (!s || typeof CompressionStream === 'undefined') return;
+  await s.sb.storage.from(BUCKET).upload(ocrPath(s.userId, book), await gzip(JSON.stringify(pages)), { upsert: true, contentType: 'application/gzip' });
+}
+
+export async function downloadOcr(book: Book): Promise<unknown | null> {
+  const s = await session();
+  if (!s || typeof DecompressionStream === 'undefined') return null;
+  const { data, error } = await s.sb.storage.from(BUCKET).download(ocrPath(s.userId, book));
+  if (error || !data) return null;
+  try {
+    return JSON.parse(await gunzip(data));
+  } catch {
+    return null;
+  }
 }

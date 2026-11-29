@@ -180,8 +180,9 @@ export async function importFile(file: File, opts: { shelfId?: string | null; ad
       title: parsed.title.slice(0, 300),
       author: parsed.author.slice(0, 200),
       format,
-      kind: parsed.kind,
-      sourceLabel: parsed.sourceLabel,
+      // Скан, уже распознанный на другом устройстве, остаётся текстовой книгой (текст подтянется из облака).
+      kind: attachTo?.scan && attachTo.kind === 'text' ? 'text' : parsed.kind,
+      sourceLabel: attachTo?.scan ? attachTo.sourceLabel : parsed.sourceLabel,
       cover: coverInfo?.cover,
       color: coverInfo?.color || colorFor(parsed.title),
       pages: rec.pages,
@@ -195,6 +196,7 @@ export async function importFile(file: File, opts: { shelfId?: string | null; ad
       hash,
       createdAt: attachTo?.createdAt ?? now,
       lang: parsed.lang,
+      scan: attachTo?.scan,
       ...stamp(),
     };
     await db.transaction('rw', [db.books, db.files, db.chapters, db.contents, db.outbox], async () => {
@@ -204,6 +206,7 @@ export async function importFile(file: File, opts: { shelfId?: string | null; ad
       await db.contents.bulkPut(rec.contents);
       await queue('books', bookId);
     });
+    if (book.scan) await (await import('../ocr')).ensureScanText(bookId).catch(() => false);
     const shelf = book.shelfId ? await db.shelves.get(book.shelfId) : null;
     const scanNote = parsed.kind === 'pages' && format === 'pdf' ? ' · скан, текст не распознан' : '';
     await setJob(job, 'done', `Готово · ${shelf ? `на полке «${shelf.name}»` : 'на полке'}${scanNote}`, 1, { bookId });

@@ -139,6 +139,24 @@ export async function parsePdf(
     return { kind: 'pages', title, author, cover, pages: total, sourceLabel: 'PDF · СКАН', chapters };
   }
 
+  const chapters = chaptersFromPages(pages, marks, total, title);
+  await pdf.destroy();
+  return { kind: 'text', title, author, cover, pages: total, sourceLabel: 'PDF → ТЕКСТОВЫЙ СЛОЙ', chapters };
+}
+
+/**
+ * Главы из абзацев постранично (текстовый слой PDF или распознанный скан):
+ * по оглавлению PDF, иначе по заголовкам в тексте, иначе равными частями по ~20 страниц.
+ * В HTML главы перед текстом каждой страницы стоит метка <span class="pg" data-page="N">.
+ */
+export function chaptersFromPages(
+  pages: string[][],
+  marksIn: { title: string; level: number; page: number }[],
+  total: number,
+  title: string,
+): ParsedChapter[] {
+  const marks = [...marksIn].sort((a, b) => a.page - b.page);
+  const chars = pages.reduce((s, ps) => s + ps.reduce((t, p) => t + p.length, 0), 0);
   const pageHtml = (n: number): string =>
     `<span class="pg" data-page="${n}"></span>` + (pages[n - 1] ?? []).map((p) => `<p>${escapeHtml(p)}</p>`).join('\n');
 
@@ -188,6 +206,5 @@ export async function parsePdf(
       }
     }
   }
-  await pdf.destroy();
-  return { kind: 'text', title, author, cover, pages: total, sourceLabel: 'PDF → ТЕКСТОВЫЙ СЛОЙ', chapters };
+  return chapters;
 }

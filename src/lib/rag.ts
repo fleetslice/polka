@@ -21,7 +21,8 @@ let bookCache: { key: string; index: SearchIndex<Ref> } | null = null;
 let noteCache: { key: string; index: SearchIndex<Ref> } | null = null;
 
 export function pageFor(chapter: Chapter, offset: number): number {
-  if (chapter.endPage > chapter.startPage && chapter.lengthChars) {
+  if (chapter.endPage <= chapter.startPage) return chapter.startPage;
+  if (chapter.lengthChars) {
     return Math.min(chapter.endPage, chapter.startPage + Math.floor((offset / chapter.lengthChars) * (chapter.endPage - chapter.startPage + 1)));
   }
   return pageOfChar(chapter.start + offset);

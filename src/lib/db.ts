@@ -6,6 +6,9 @@ import type {
 
 export interface StoredFile { bookId: string; name: string; type: string; blob: Blob }
 export interface Meta { key: string; value: unknown }
+/** Распознанный текст страницы скана: строки со словами в долях ширины и высоты страницы. */
+export interface OcrWord { t: string; x0: number; y0: number; x1: number; y1: number }
+export interface OcrPage { bookId: string; page: number; lines: OcrWord[][]; paragraphs: string[] }
 /** Очередь изменений для досинхронизации с сервером, когда появится сеть. */
 export interface OutboxItem { seq?: number; table: string; key: string; updatedAt: number }
 
@@ -27,6 +30,7 @@ export class PolkaDB extends Dexie {
   jobs!: Table<ImportJob, string>;
   cloudSources!: Table<CloudSource, string>;
   meta!: Table<Meta, string>;
+  ocr!: Table<OcrPage, [string, number]>;
   outbox!: Table<OutboxItem, number>;
 
   constructor(name = 'polka') {
@@ -51,6 +55,7 @@ export class PolkaDB extends Dexie {
       meta: 'key',
       outbox: '++seq, [table+key]',
     });
+    this.version(2).stores({ ocr: '[bookId+page], bookId' });
   }
 }
 

@@ -18,6 +18,8 @@ interface Settings {
   fontFamily: 'literata' | 'golos' | 'mono';
   columns: 1 | 2;
   flow: 'paged' | 'scroll';
+  /** Для распознанных сканов: показывать страницы скана (true) или текст (false). */
+  scanView: boolean;
   progressOpen: boolean;
   panelOpen: boolean;
   noSpoilers: boolean;
@@ -37,6 +39,7 @@ export const useSettings = create<Settings>()(
       fontFamily: 'literata',
       columns: 1,
       flow: 'scroll',
+      scanView: true,
       progressOpen: true,
       panelOpen: true,
       noSpoilers: true,

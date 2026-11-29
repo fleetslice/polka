@@ -174,3 +174,21 @@ describe('поиск', () => {
     expect(chunks.every((c) => text.slice(c.start, c.start + c.text.length) === c.text)).toBe(true);
   });
 });
+
+describe('OCR: абзацы и заголовки', () => {
+  it('заголовок по центру отделяется, римская цифра чинится', async () => {
+    const { linesToParagraphs, normalizeHeading } = await import('@/lib/ocr');
+    const w = (t: string, x0: number, x1: number, y: number) => ({ t, x0, x1, y0: y, y1: y + 0.02 });
+    const lines = [
+      [w('ГЛАВАТ', 0.44, 0.56, 0.10)],
+      [w('Фамилия', 0.12, 0.25, 0.14), w('моего', 0.26, 0.35, 0.14), w('отца', 0.36, 0.9, 0.14)],
+      [w('была', 0.08, 0.2, 0.165), w('Пиррип.', 0.21, 0.9, 0.165)],
+      [w('3', 0.49, 0.51, 0.95)],
+    ];
+    expect(linesToParagraphs(lines)).toEqual(['ГЛАВА I', 'Фамилия моего отца была Пиррип.']);
+    expect(normalizeHeading('Глава 11')).toBe('Глава 11');
+    expect(normalizeHeading('ГЛАВА l')).toBe('ГЛАВА I');
+    expect(normalizeHeading('© ГЛАВАТ')).toBe('ГЛАВА I');
+    expect(normalizeHeading('Главная мысль')).toBe('Главная мысль');
+  });
+});

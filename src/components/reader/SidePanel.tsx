@@ -6,6 +6,10 @@ import { addNote, deleteNote } from '@/lib/actions';
 import { AiUnavailable, askStream } from '@/lib/ai';
 import { retrieve, type Source } from '@/lib/rag';
 import { useSettings } from '@/lib/settings';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { generate, type BookInsight } from '@/lib/ai';
+import { db } from '@/lib/db';
+import { generateBookInsight, insightKey } from '@/lib/insight';
 import type { Book, Chapter, Locator, Note } from '@/lib/types';
 
 interface Turn { q: string; a: string; sources: Source[]; selection?: string; state: 'loading' | 'done' | 'no-ai' | 'error'; saved?: boolean }
@@ -85,8 +89,9 @@ export const SidePanel = forwardRef<SidePanelHandle, Props>(function SidePanel({
       {tab === 'ai' ? (
         <div role="tabpanel" id="panel-ai" aria-labelledby="tab-ai" className="flex min-h-0 flex-1 flex-col">
           <div ref={feed} className="flex-1 overflow-y-auto px-4" aria-live="polite">
+            <Summaries book={book} chapter={chapter} />
             {turns.length === 0 && (
-              <p className="text-[14px] text-text-2">
+              <p className="mt-4 text-[14px] text-text-2">
                 Выдели место в тексте и нажми «Спросить ИИ» — или задай вопрос о книге ниже. Ответ опирается на текст книги и твои заметки.
               </p>
             )}
@@ -164,3 +169,66 @@ export const SidePanel = forwardRef<SidePanelHandle, Props>(function SidePanel({
     </div>
   );
 });
+
+/** Краткие конспекты от ИИ: всей книги и текущей главы. Готовятся по кнопке один раз и хранятся. */
+function Summaries({ book, chapter }: { book: Book; chapter: Chapter | undefined }) {
+  const bookInsight = useLiveQuery(async () => (await db.insights.get(insightKey(book.id)))?.content as BookInsight | undefined, [book.id]);
+  const recapKey = chapter ? `${book.id}:recap:${chapter.id}` : '';
+  const recap = useLiveQuery(async () => (recapKey ? ((await db.insights.get(recapKey))?.content as { recap: string } | undefined) : undefined), [recapKey]);
+  const [open, setOpen] = useState<'book' | 'chapter' | null>(null);
+  const [busy, setBusy] = useState<'book' | 'chapter' | null>(null);
+  const [error, setError] = useState('');
+  const chapters = useLiveQuery(() => db.chapters.where('bookId').equals(book.id).sortBy('order'), [book.id]) ?? [];
+  const noText = book.kind !== 'text';
+
+  const fail = (e: unknown): void => setError(e instanceof AiUnavailable
+    ? 'ИИ не подключён: на сайте не задан ключ ANTHROPIC_API_KEY (Cloudflare → Settings → Variables and secrets).'
+    : e instanceof Error ? e.message : 'ИИ не ответил.');
+
+  const showBook = (): void => {
+    setOpen('book');
+    setError('');
+    if (bookInsight) return;
+    setBusy('book');
+    void generateBookInsight(book, chapters).catch(fail).finally(() => setBusy(null));
+  };
+  const showChapter = (): void => {
+    if (!chapter) return;
+    setOpen('chapter');
+    setError('');
+    if (recap) return;
+    setBusy('chapter');
+    void (async () => {
+      const content = await db.contents.get([book.id, chapter.order]);
+      const res = await generate<{ recap: string }>({ kind: 'recap', title: book.title, chapterTitle: chapter.title, text: content?.text ?? '' });
+      await db.insights.put({ key: recapKey, bookId: book.id, chapterId: chapter.id, section: 'chapter_recap', content: res.data, model: res.model, createdAt: Date.now() });
+    })().catch(fail).finally(() => setBusy(null));
+  };
+
+  if (noText) {
+    return <p className="text-[14px] text-text-2">Конспекты от ИИ появятся, когда книга будет распознана целиком: кнопка «Распознать всю книгу» над страницами.</p>;
+  }
+  return (
+    <div className="border-b border-line pb-4">
+      <p className="mono">Конспект от ИИ</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" className="pill pill-sm" aria-pressed={open === 'book'} onClick={showBook}>Вся книга</button>
+        <button type="button" className="pill pill-sm" aria-pressed={open === 'chapter'} disabled={!chapter} onClick={showChapter}>Эта глава</button>
+      </div>
+      <div aria-live="polite" className="mt-3 text-[14px]">
+        {busy && <p className="text-muted">ИИ читает {busy === 'book' ? 'книгу' : 'главу'} и пишет конспект…</p>}
+        {error && <p style={{ color: 'var(--danger)' }}>{error}</p>}
+        {!busy && open === 'book' && bookInsight && (
+          <>
+            <p className="font-semibold">{bookInsight.oneLiner}</p>
+            <p className="mt-2 text-text-2">{bookInsight.summary}</p>
+            <ol className="mt-2 grid gap-1">
+              {bookInsight.ideas?.map((idea, i) => <li key={i}><strong>{String(i + 1).padStart(2, '0')}</strong> {idea.title}. <span className="text-text-2">{idea.text}</span></li>)}
+            </ol>
+          </>
+        )}
+        {!busy && open === 'chapter' && recap && <p className="text-text-2">{recap.recap}</p>}
+      </div>
+    </div>
+  );
+}

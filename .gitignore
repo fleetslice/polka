@@ -49,3 +49,6 @@ next-env.d.ts
 .open-next/
 .wrangler/
 .dev.vars
+
+# Движок распознавания копируется из node_modules перед сборкой
+/public/ocr/

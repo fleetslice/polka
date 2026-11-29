@@ -38,6 +38,12 @@ function Reader({ id }: { id: string }) {
   const params = useSearchParams();
   const book = useBook(id);
   const st = useSettings();
+  // Распознанный скан можно смотреть страницами скана или текстом; текстовый вид даёт выделения и заметки.
+  // Текста скана на этом устройстве может ещё не быть (распознан на другом) — тогда только вид скана.
+  const hasText = useLiveQuery(async () => (await db.contents.where('bookId').equals(id).count()) > 0, [id, book?.kind]);
+  const scanView = !!book?.scan && book.kind === 'text' && (st.scanView || hasText === false);
+  const isText = book?.kind === 'text' && !scanView;
+  const [zoom, setZoom] = useState(1);
   const wide = useMediaQuery('(min-width: 1100px)');
   const chapters = useLiveQuery(() => db.chapters.where('bookId').equals(id).sortBy('order'), [id]);
   const progress = useLiveQuery(() => db.chapterProgress.where('bookId').equals(id).toArray(), [id]) ?? [];
@@ -78,7 +84,7 @@ function Reader({ id }: { id: string }) {
   const session = useRef({ start: 0, last: 0, chars: 0, prev: -1, chapter: -1 });
   const ttsOn = useRef(false);
 
-  const paged = st.flow === 'paged' && book?.kind === 'text';
+  const paged = st.flow === 'paged' && isText;
   const chapter = chapters && loc ? chapters[loc.chapter] : undefined;
   const say = (m: string): void => {
     setToast(m);
@@ -122,9 +128,14 @@ function Reader({ id }: { id: string }) {
     })();
   }, [chapters, loc, id, linkKey, linkTarget]);
 
+  /* Распознанный скан пришёл с другого устройства: подтягиваем его текст из облака. */
+  useEffect(() => {
+    if (book?.scan && book.kind === 'text' && hasText === false) void import('@/lib/ocr').then((m) => m.ensureScanText(id));
+  }, [book?.scan, book?.kind, hasText, id]);
+
   /* ── Текст текущей главы ── */
   useEffect(() => {
-    if (!loc || book?.kind !== 'text') return;
+    if (!loc || !isText) return;
     let stale = false;
     void db.contents.get([id, loc.chapter]).then((c) => {
       if (!stale) setContent(c ?? null);
@@ -132,7 +143,7 @@ function Reader({ id }: { id: string }) {
     return () => {
       stale = true;
     };
-  }, [id, loc?.chapter, book?.kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, loc?.chapter, isText]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const step = useCallback((): number => (viewport.current ? viewport.current.clientWidth + GAP : 1), []);
 
@@ -216,7 +227,7 @@ function Reader({ id }: { id: string }) {
 
   /* Настройки вёрстки меняют раскладку — возвращаемся на то же место текста. */
   useEffect(() => {
-    if (restored.current && loc && book?.kind === 'text') {
+    if (restored.current && loc && isText) {
       const t = window.setTimeout(() => goTo(loc.offset), 60);
       return () => window.clearTimeout(t);
     }
@@ -242,7 +253,7 @@ function Reader({ id }: { id: string }) {
 
   /* ── Сохранение позиции и учёт сессии чтения ── */
   useEffect(() => {
-    if (!book || !chapters || !loc || !restored.current && book.kind === 'text') return;
+    if (!book || !chapters || !loc || !restored.current && isText) return;
     const s = session.current;
     const now = Date.now();
     if (s.chapter !== loc.chapter) {
@@ -291,7 +302,7 @@ function Reader({ id }: { id: string }) {
     if (!chapters?.[target.chapter] || !loc) return;
     setSel(null);
     setDrawer(null);
-    if (book?.kind !== 'text') {
+    if (!isText) {
       const off = target.offset === 'end' ? chapters[target.chapter]!.lengthChars - 1 : target.offset;
       setLoc({ chapter: target.chapter, offset: off });
       setReadTo(off + 1);
@@ -308,7 +319,7 @@ function Reader({ id }: { id: string }) {
     const off = target.offset === 'end' ? Math.max(0, len - 1) : target.offset;
     setLoc({ chapter: target.chapter, offset: off });
     setReadTo(off);
-  }, [chapters, loc, book?.kind, goTo, measure]);
+  }, [chapters, loc, isText, goTo, measure]);
 
   /* Ссылка на место в уже открытой книге (источник в ответе ИИ, результат поиска). */
   useEffect(() => {
@@ -331,7 +342,13 @@ function Reader({ id }: { id: string }) {
     const sc = scroller.current;
     const vp = viewport.current;
     if (!loc || !chapters) return;
-    if (book?.kind !== 'text') {
+    if (scanView || book?.kind === 'pages') {
+      // Страницы скана идут лентой: листаем на экран.
+      if (sc) sc.scrollTop += dir * Math.max(120, sc.clientHeight - 120);
+      setChromeOn(false);
+      return;
+    }
+    if (!isText) {
       const ch = chapters[loc.chapter]!;
       const next = loc.offset + dir;
       if (next >= 0 && next < ch.lengthChars) jump({ chapter: loc.chapter, offset: next });
@@ -352,7 +369,7 @@ function Reader({ id }: { id: string }) {
       if (dir < 0 && sc.scrollTop <= 1) return jump({ chapter: loc.chapter - 1, offset: 'end' });
       sc.scrollTop += dir * Math.max(120, sc.clientHeight - 72);
     }
-  }, [loc, chapters, book?.kind, paged, step, jump, measure]);
+  }, [loc, chapters, book?.kind, isText, scanView, paged, step, jump, measure]);
 
   const toggleProgress = useCallback((): void => {
     if (wide) st.set('progressOpen', !st.progressOpen);
@@ -594,7 +611,20 @@ function Reader({ id }: { id: string }) {
         <p className="hidden text-[13px] text-text-2 xl:block" aria-live="off">
           Глава {chapterNumber(chapters, loc.chapter)} · {Math.round(row.percent * 100)}% главы · {bookPct}% книги
         </p>
-        {book.kind === 'text' && (
+        {(book.kind === 'pages' || scanView) && (
+          <div className="flex items-center gap-1" role="group" aria-label="Масштаб страниц">
+            <button type="button" className="icon-btn" aria-label="Уменьшить страницы" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}>−</button>
+            <span className="mono w-11 text-center">{Math.round(zoom * 100)}%</span>
+            <button type="button" className="icon-btn" aria-label="Увеличить страницы" onClick={() => setZoom((z) => Math.min(3, z + 0.25))}>+</button>
+          </div>
+        )}
+        {book.scan && book.kind === 'text' && hasText && (
+          <button type="button" className="pill pill-sm" onClick={() => st.set('scanView', !st.scanView)}
+            title={scanView ? 'Показать распознанный текст: выделения цветом, заметки, шрифт' : 'Показать страницы скана'}>
+            {scanView ? 'Текстом' : 'Сканом'}
+          </button>
+        )}
+        {isText && (
           <div className="hidden items-center gap-2 lg:flex">
             <div className="flex rounded-pill border border-line-3 p-[3px]" role="group" aria-label="Тема страницы">
               {(Object.keys(THEMES) as ReaderTheme[]).map((t) => (
@@ -614,7 +644,7 @@ function Reader({ id }: { id: string }) {
           </div>
         )}
         <div className="flex items-center gap-2">
-          <button type="button" className="icon-btn" aria-pressed={progressShown} aria-label="Прогресс и оглавление (T)" onClick={toggleProgress}><PanelLeft size={18} aria-hidden /></button>
+          <button type="button" className="icon-btn" aria-pressed={progressShown} aria-label="Содержание и прогресс (T)" onClick={toggleProgress}><PanelLeft size={18} aria-hidden /></button>
           {book.kind === 'text' && <button type="button" className="icon-btn" aria-label="Поиск по книге и закладки" onClick={() => findDlg.current?.showModal()}><Search size={18} aria-hidden /></button>}
           <button type="button" className="icon-btn" aria-label="Настройки чтения" onClick={() => settingsDlg.current?.showModal()}><Settings2 size={18} aria-hidden /></button>
           <button type="button" className="icon-btn" aria-pressed={panelShown} aria-label="ИИ-толкователь и заметки" onClick={togglePanel}><PanelRight size={18} aria-hidden /></button>
@@ -635,12 +665,12 @@ function Reader({ id }: { id: string }) {
           ref={scroller}
           className="min-w-0 flex-1"
           style={{
-            overflowY: paged || book.kind !== 'text' ? (book.kind === 'text' ? 'hidden' : 'auto') : 'auto', overflowX: 'hidden',
-            paddingLeft: book.kind === 'text' ? (wide ? 24 : 8) : 0,
-            paddingRight: book.kind === 'text' ? (wide ? 24 : 8) : 0,
+            overflowY: paged ? 'hidden' : 'auto', overflowX: 'hidden',
+            paddingLeft: isText ? (wide ? 24 : 8) : 0,
+            paddingRight: isText ? (wide ? 24 : 8) : 0,
             // место под тулбар и полосу глав: начало и конец главы ими не закрыты
-            paddingTop: (book.kind === 'text' ? (wide ? 28 : 12) : 0) + bars.top,
-            paddingBottom: (book.kind === 'text' ? (wide ? 28 : 12) : 0) + bars.bottom,
+            paddingTop: (isText ? (wide ? 28 : 12) : 8) + bars.top,
+            paddingBottom: (isText ? (wide ? 28 : 12) : 0) + bars.bottom,
           }}
           onScroll={(e) => {
             if (!paged) measure();
@@ -671,15 +701,19 @@ function Reader({ id }: { id: string }) {
             else if (paged) turn(dx < 0 ? 1 : -1);
           }}
         >
-          {book.kind === 'pages' && <PagesView book={book} page={page} onPage={(p) => {
+          {(book.kind === 'pages' || scanView) && <PagesView book={book} page={page} zoom={zoom} onPage={(p) => {
             const idx = chapters.findIndex((c) => p >= c.startPage && p <= c.endPage);
-            if (idx >= 0) jump({ chapter: idx, offset: p - chapters[idx]!.startPage });
+            if (idx < 0) return;
+            const c = chapters[idx]!;
+            // Для распознанного скана позиция — символы текста; переводим страницу в смещение так, чтобы обратный пересчёт дал ту же страницу.
+            const offset = book.kind === 'pages' ? p - c.startPage : Math.ceil(((p - c.startPage) / Math.max(1, c.endPage - c.startPage + 1)) * c.lengthChars);
+            jump({ chapter: idx, offset });
           }} />}
           {book.kind === 'audio' && <AudioView bookId={book.id} start={loc.offset} onTime={(sec) => {
             setLoc({ chapter: 0, offset: sec });
             setReadTo(sec);
           }} />}
-          {book.kind === 'text' && (
+          {isText && (
             <article
               className="mx-auto flex flex-col"
               lang={book.lang}

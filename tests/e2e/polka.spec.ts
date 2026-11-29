@@ -155,6 +155,8 @@ test('без ключа ИИ вопрос к библиотеке показыв
 test('поиск Ctrl+K находит фразу в тексте книги', async ({ page }) => {
   await addBook(page);
   await page.goto('/');
+  // ждём, пока страница оживёт: до этого Ctrl+K ещё не слушается
+  await expect(page.getByText('Личная библиотека · 1 книга')).toBeVisible();
   await page.keyboard.press('Control+k');
   await page.getByLabel('Поиск', { exact: true }).fill('бинокль');
   await page.getByRole('dialog').getByRole('button', { name: /Белый пароход · Глава 1/ }).first().click();
