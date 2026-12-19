@@ -33,14 +33,14 @@ export function bookHtml(book: Pick<Book, 'title' | 'author' | 'lang'>,
     body.dataset.level = String(level);
     body.id = 'polka-chapter-' + order;
     body.innerHTML = normalizeChapter(byOrder.get(order)!, order).html;
-    const heading = body.firstElementChild;
+    const heading = body.querySelector(':scope > :not(.pg)');
     if (!heading?.matches('h1,h2,h3,h4,h5,h6') || heading.textContent?.trim() !== title.trim()) {
       const h = document.createElement('h2');
       h.dataset.generated = 'title';
       h.textContent = title;
       body.prepend(h);
     }
-    toc.push('<li><a href="#' + body.id + '">' + escapeHtml(title) + '</a></li>');
+    toc.push('<li style="margin-inline-start:' + Math.min(6, level) + 'em"><a href="#' + body.id + '">' + escapeHtml(title) + '</a></li>');
     return body.outerHTML;
   });
   return `<!doctype html>
@@ -55,7 +55,9 @@ export function bookHtml(book: Pick<Book, 'title' | 'author' | 'lang'>,
 body{margin:3rem auto;padding:0 5vw;max-width:68ch;font:1.2rem/1.65 Georgia,serif;overflow-wrap:anywhere}
 h1,h2,h3{line-height:1.2} section{margin:4rem 0;break-before:page}
 img{max-width:100%;height:auto} figure{margin:1em 0}
-table,pre{display:block;overflow:auto}td,th{padding:.4em;border:1px solid}
+aside.annotation{font-size:.88em;border-top:1px solid;padding-top:.6em;margin-top:1em}
+a.noteref{font-size:.85em;vertical-align:super}
+table,pre{display:block;overflow:auto;max-width:100%}table{border-collapse:collapse}td,th{padding:.4em;border:1px solid}
 blockquote{border-inline-start:3px solid;padding-inline-start:1em;margin-inline:0}
 </style></head><body><header><h1>${escapeHtml(book.title)}</h1><p>${escapeHtml(book.author)}</p></header>
 <nav><h2>Содержание</h2><ol>${toc.join('')}</ol></nav>

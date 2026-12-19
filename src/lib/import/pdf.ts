@@ -1,3 +1,5 @@
+import { assemblePdf, layoutPage, type Block } from './pdfLayout';
+import { pageImages } from './pdfImages';
 import type { ParsedBook, ParsedChapter } from '../types';
 import { BASE } from '../base';
 import { detectHeadings, escapeHtml, joinWrapped } from './chapters';
@@ -64,6 +66,7 @@ export async function parsePdf(
   fallbackTitle: string,
   fallbackAuthor: string,
   onProgress?: (done: number, total: number) => void,
+  legacy = false,
 ): Promise<ParsedBook> {
   const pdfjs = await loadPdfJs();
   let pdf;
@@ -73,12 +76,24 @@ export async function parsePdf(
     const name = (e as { name?: string }).name;
     throw new Error(name === 'PasswordException' ? 'PDF закрыт паролем — сними защиту и загрузи снова.' : 'Файл PDF повреждён и не открывается.');
   }
+  try {
+    return await readPdf(pdf, pdfjs, fallbackTitle, fallbackAuthor, legacy, onProgress);
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+async function readPdf(pdf: import('pdfjs-dist').PDFDocumentProxy, pdfjs: PdfJs,
+  fallbackTitle: string, fallbackAuthor: string, legacy: boolean, onProgress?: (done: number, total: number) => void,
+): Promise<ParsedBook> {
   const total = pdf.numPages;
   const info = (await pdf.getMetadata().catch(() => null))?.info as { Title?: string; Author?: string } | undefined;
   const title = info?.Title?.trim() && info.Title.trim().length > 2 ? info.Title.trim() : fallbackTitle;
   const author = info?.Author?.trim() || fallbackAuthor;
 
   const pages: string[][] = [];
+  const blocks: Block[][] = [];
+  const budget = { remaining: 32 * 1024 * 1024 };
   let chars = 0;
   for (let n = 1; n <= total; n += 1) {
     const page = await pdf.getPage(n);
@@ -86,7 +101,17 @@ export async function parsePdf(
     const items = content.items.filter((i): i is typeof i & { str: string } => 'str' in i) as unknown as { str: string; transform: number[]; height: number; width: number }[];
     const paragraphs = linesToParagraphs(itemsToLines(items));
     chars += paragraphs.reduce((s, p) => s + p.length, 0);
-    pages.push(paragraphs);
+    if (legacy) pages.push(paragraphs);
+    else {
+      const view = page.getViewport({ scale: 1 });
+      const fragments = items.map((item) => {
+        const [x, y] = view.convertToViewportPoint(item.transform[4]!, item.transform[5]!);
+        return { x: x!, y: y!, width: item.width, h: item.height || 10, text: item.str };
+      });
+      // Не отрисовываем все страницы скана до определения типа документа.
+      const images = paragraphs.length ? await pageImages(page, pdfjs.OPS, budget).catch(() => []) : [];
+      blocks.push(layoutPage(fragments, images, view.height, n));
+    }
     page.cleanup();
     onProgress?.(n, total);
   }
@@ -116,12 +141,12 @@ export async function parsePdf(
     const walk = async (nodes: OutlineNode[], level: number): Promise<void> => {
       for (const node of nodes) {
         let dest = node.dest;
-        if (typeof dest === 'string') dest = await pdf.getDestination(dest);
-        if (Array.isArray(dest) && dest[0]) {
-          const idx = await pdf.getPageIndex(dest[0] as Parameters<typeof pdf.getPageIndex>[0]).catch(() => -1);
-          if (idx >= 0) marks.push({ title: node.title.replace(/\s+/g, ' ').trim(), level, page: idx + 1 });
+        if (typeof dest === 'string') dest = await pdf.getDestination(dest).catch(() => null);
+        if (Array.isArray(dest) && dest[0] != null) {
+          const idx = typeof dest[0] === 'number' ? dest[0] : await pdf.getPageIndex(dest[0] as Parameters<typeof pdf.getPageIndex>[0]).catch(() => -1);
+          if (idx >= 0 && idx < total) marks.push({ title: node.title.replace(/\s+/g, ' ').trim(), level, page: idx + 1 });
         }
-        if (node.items?.length && level < 1) await walk(node.items, level + 1);
+        if (node.items?.length && level < (legacy ? 1 : 6)) await walk(node.items, level + 1);
       }
     };
     if (outline) await walk(outline, 0);
@@ -135,12 +160,17 @@ export async function parsePdf(
     const chapters: ParsedChapter[] = (marks.length ? marks : [{ title, level: 0, page: 1 }]).map((m, i, arr) => ({
       title: m.title, level: m.level, html: '', startPage: m.page, endPage: (arr[i + 1]?.page ?? total + 1) - 1,
     }));
-    await pdf.destroy();
     return { kind: 'pages', title, author, cover, pages: total, sourceLabel: 'PDF · СКАН', chapters };
   }
 
-  const chapters = chaptersFromPages(pages, marks, total, title);
-  await pdf.destroy();
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i]!.length) continue;
+    const page = await pdf.getPage(i + 1);
+    const images = await pageImages(page, pdfjs.OPS, budget).catch(() => []);
+    blocks[i] = layoutPage([], images, page.getViewport({ scale: 1 }).height, i + 1);
+    page.cleanup();
+  }
+  const chapters = legacy ? chaptersFromPages(pages, marks, total, title) : assemblePdf(blocks, marks, title);
   return { kind: 'text', title, author, cover, pages: total, sourceLabel: 'PDF → ТЕКСТОВЫЙ СЛОЙ', chapters };
 }
 

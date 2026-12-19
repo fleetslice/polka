@@ -38,7 +38,7 @@ async function processCover(blob: Blob): Promise<{ cover: string; color: string 
   }
 }
 
-async function parse(format: BookFormat, buf: ArrayBuffer, file: File, onProgress: (m: string, p: number) => void): Promise<ParsedBook> {
+async function parse(format: BookFormat, buf: ArrayBuffer, file: File, onProgress: (m: string, p: number) => void, legacyPdf = false): Promise<ParsedBook> {
   const { title, author } = titleFromFileName(file.name);
   const bytes = new Uint8Array(buf);
   switch (format) {
@@ -74,7 +74,7 @@ async function parse(format: BookFormat, buf: ArrayBuffer, file: File, onProgres
     case 'odt': return (await import('./html')).parseOdt(buf, title, author);
     case 'pdf':
       return (await import('./pdf')).parsePdf(buf, title, author, (n, total) =>
-        onProgress(`Читаю текстовый слой · стр. ${n} / ${total}`, n / total));
+        onProgress(`Читаю текстовый слой · стр. ${n} / ${total}`, n / total), legacyPdf);
     case 'cbz': {
       const { default: JSZip } = await import('jszip');
       const zip = await JSZip.loadAsync(buf);
@@ -173,7 +173,7 @@ export async function importFile(file: File, opts: { shelfId?: string | null; ad
     // Старые .md импортировались как TXT. Сохраняем их разметку и позиции при скачивании.
     const parsed = await parse(attachTo?.format === 'txt' && format === 'md' ? 'txt' : format, buf, file, (m, p) => {
       void setJob(job, 'convert', m, 0.1 + p * 0.8);
-    });
+    }, !!attachTo && !attachTo.pdfLayoutVersion);
 
     await setJob(job, 'chapters', 'Размечаю главы', 0.3);
     const bookId = attachTo?.id ?? uid();
@@ -189,6 +189,7 @@ export async function importFile(file: File, opts: { shelfId?: string | null; ad
       author: parsed.author.slice(0, 200),
       format,
       kind: parsed.kind,
+      pdfLayoutVersion: format === 'pdf' ? 2 : undefined,
       sourceLabel: parsed.sourceLabel,
       cover: coverInfo?.cover,
       color: coverInfo?.color || colorFor(parsed.title),
