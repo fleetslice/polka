@@ -1,6 +1,6 @@
 export type BookFormat =
   | 'epub' | 'fb2' | 'pdf' | 'mobi' | 'azw3' | 'djvu' | 'docx' | 'doc' | 'odt'
-  | 'rtf' | 'txt' | 'cbz' | 'cbr' | 'html' | 'mp3' | 'm4b';
+  | 'rtf' | 'txt' | 'md' | 'cbz' | 'cbr' | 'html' | 'mp3' | 'm4b';
 
 /** text — перетекаемый текст по главам; pages — постраничные изображения (сканы, комиксы); audio — аудиокнига. */
 export type BookKind = 'text' | 'pages' | 'audio';

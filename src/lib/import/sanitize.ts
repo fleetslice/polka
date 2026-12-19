@@ -39,7 +39,7 @@ export function sanitizeBookHtml(html: string): string {
     ALLOWED_TAGS,
     ALLOWED_ATTR,
     ALLOW_DATA_ATTR: false,
-    ADD_URI_SAFE_ATTR: ['src'],
+    ADD_URI_SAFE_ATTR: ['src', 'data-page', 'data-note', 'colspan', 'rowspan'],
     ALLOWED_URI_REGEXP: /^(?:https?:|#|data:image\/)/i,
   });
 }

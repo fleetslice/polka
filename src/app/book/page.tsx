@@ -12,7 +12,8 @@ import { AiUnavailable, generate, type BookInsight } from '@/lib/ai';
 import { generateBookInsight } from '@/lib/insight';
 import { BASE } from '@/lib/base';
 import { db } from '@/lib/db';
-import { download } from '@/lib/export';
+import { bookHtml } from '@/lib/import/bookHtml';
+import { download, safeName } from '@/lib/export';
 import { lastBook, useBook, useBooks, useShelves } from '@/lib/hooks';
 import { formatSize, plural, relativeDay } from '@/lib/progress';
 import { retrieve } from '@/lib/rag';
@@ -217,6 +218,8 @@ function ChapterMap({ book, chapters, rows }: { book: Book; chapters: Chapter[];
 }
 
 function BookView({ id }: { id: string }) {
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
   const router = useRouter();
   const book = useBook(id);
   const shelves = useShelves() ?? [];
@@ -264,6 +267,21 @@ function BookView({ id }: { id: string }) {
             {shelves.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
           <button type="button" className="pill" onClick={() => void db.files.get(book.id).then((f) => f && download(f.name, f.blob, f.type))}>Скачать файл</button>
+          {book.kind === 'text' && (
+            <button type="button" className="pill" disabled={exporting} onClick={async () => {
+              setExporting(true);
+              setExportError('');
+              try {
+                const contents = await db.contents.where('bookId').equals(id).toArray();
+                download(safeName(book.title) + '.html', bookHtml(book, chapters, contents), 'text/html;charset=utf-8');
+              } catch (error) {
+                setExportError(error instanceof Error ? error.message : 'Не удалось собрать HTML.');
+              } finally {
+                setExporting(false);
+              }
+            }}>{exporting ? 'Собираю книгу…' : 'Скачать HTML'}</button>
+          )}
+          {exportError && <p role="alert">{exportError}</p>}
           <button type="button" className="pill" style={{ color: 'var(--danger)' }} onClick={() => {
             if (window.confirm(`Удалить «${book.title}» с этого устройства? Заметки и цитаты останутся в «Полях».`)) {
               void deleteBook(book.id).then(() => router.push('/'));

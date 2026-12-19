@@ -3,7 +3,7 @@ import { queue, stamp } from '../device';
 import { pagesFromChars } from '../progress';
 import type { Book, BookFormat, Chapter, ChapterContent, ImportJob, JobStage, ParsedBook } from '../types';
 import { BROWSER_FORMATS, MAX_FILE_SIZE, sha256, sniffFormat, titleFromFileName } from './detect';
-import { htmlToText, sanitizeBookHtml } from './sanitize';
+import { normalizeChapter } from './bookHtml';
 
 export const SPINE_COLORS = ['#2B2466', '#E8E2D5', '#8E1F23', '#F2B33D', '#C8562A', '#3A3833', '#B7B2A5', '#1F4E5F', '#0E4A3A', '#6B4E9B', '#D9C7A3', '#22303C'];
 
@@ -53,6 +53,14 @@ async function parse(format: BookFormat, buf: ArrayBuffer, file: File, onProgres
         data = await entry.async('uint8array');
       }
       return (await import('./fb2')).parseFb2(data, title);
+    }
+    case 'md': {
+      const [{ marked }, { decodeText }, { chaptersFromHtml }] = await Promise.all([
+        import('marked'), import('./txt'), import('./html'),
+      ]);
+      const { text } = await decodeText(bytes);
+      const html = marked.parse(text, { async: false });
+      return { kind: 'text', title, author, sourceLabel: 'Markdown', chapters: chaptersFromHtml(html, title) };
     }
     case 'txt': return (await import('./txt')).parseTxt(bytes, title, author);
     case 'rtf': {
@@ -108,8 +116,7 @@ export function buildRecords(parsed: ParsedBook, bookId: string): { chapters: Ch
     const id = `${bookId}:${order}`;
     let lengthChars: number;
     if (parsed.kind === 'text') {
-      const html = sanitizeBookHtml(c.html);
-      const text = htmlToText(html);
+      const { html, text } = normalizeChapter(c.html, order);
       lengthChars = text.length;
       contents.push({ bookId, order, html, text });
     } else {
@@ -163,7 +170,8 @@ export async function importFile(file: File, opts: { shelfId?: string | null; ad
     }
 
     await setJob(job, 'convert', 'Разбираю файл', 0.1);
-    const parsed = await parse(format, buf, file, (m, p) => {
+    // Старые .md импортировались как TXT. Сохраняем их разметку и позиции при скачивании.
+    const parsed = await parse(attachTo?.format === 'txt' && format === 'md' ? 'txt' : format, buf, file, (m, p) => {
       void setJob(job, 'convert', m, 0.1 + p * 0.8);
     });
 

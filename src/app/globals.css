@@ -89,6 +89,9 @@
   /* Текст книги никогда не шире колонки: длинные слова переносятся, таблицы и код прокручиваются внутри себя. */
   .book-text { font-family: var(--book-font, var(--font-book)); font-size: var(--book-size, 19px); line-height: var(--book-lh, 1.65); overflow-wrap: anywhere; hyphens: auto; max-width: 100%; }
   .book-text * { max-width: 100%; }
+  .book-text ul, .book-text ol { margin-block: 0.9em; padding-inline-start: 1.5em; }
+  .book-text ul { list-style: disc; }
+  .book-text ol { list-style: decimal; }
   .book-text pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85em; }
   .book-text table { display: block; overflow-x: auto; width: max-content; }
   .book-text p { margin: 0 0 0.9em; }

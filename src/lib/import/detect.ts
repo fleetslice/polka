@@ -4,12 +4,12 @@ export const MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024;
 
 const EXT: Record<string, BookFormat> = {
   epub: 'epub', fb2: 'fb2', pdf: 'pdf', mobi: 'mobi', prc: 'mobi', azw: 'azw3', azw3: 'azw3', djvu: 'djvu', djv: 'djvu',
-  docx: 'docx', doc: 'doc', odt: 'odt', rtf: 'rtf', txt: 'txt', md: 'txt', cbz: 'cbz', cbr: 'cbr',
+  docx: 'docx', doc: 'doc', odt: 'odt', rtf: 'rtf', txt: 'txt', md: 'md', markdown: 'md', cbz: 'cbz', cbr: 'cbr',
   html: 'html', htm: 'html', xhtml: 'html', mp3: 'mp3', m4b: 'm4b', m4a: 'm4b',
 };
 
 /** Форматы, которые открываются прямо в браузере. Остальным нужен серверный конвертер (Calibre). */
-export const BROWSER_FORMATS: BookFormat[] = ['epub', 'fb2', 'pdf', 'docx', 'odt', 'rtf', 'txt', 'cbz', 'html', 'mp3', 'm4b'];
+export const BROWSER_FORMATS: BookFormat[] = ['epub', 'fb2', 'pdf', 'docx', 'odt', 'rtf', 'txt', 'md', 'cbz', 'html', 'mp3', 'm4b'];
 
 export function formatFromName(name: string): BookFormat | null {
   const lower = name.toLowerCase();
@@ -35,7 +35,7 @@ export function sniffFormat(head: Uint8Array, name: string): BookFormat | null {
 }
 
 export function titleFromFileName(name: string): { title: string; author: string } {
-  const base = name.replace(/\.(fb2\.zip|[a-z0-9]{2,5})$/i, '').replace(/[_]+/g, ' ').trim();
+  const base = name.replace(/\.(fb2\.zip|markdown|[a-z0-9]{2,5})$/i, '').replace(/[_]+/g, ' ').trim();
   const m = base.match(/^(.{2,60}?)\s+[-–—]\s+(.{2,})$/);
   if (m) return { author: m[1]!.trim(), title: m[2]!.trim() };
   return { title: base || 'Без названия', author: '' };

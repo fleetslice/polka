@@ -19,6 +19,7 @@ const FORMATS: { name: string; note: string; ready: boolean }[] = [
   { name: 'RTF', note: 'с кириллицей', ready: true },
   { name: 'TXT', note: 'любая кодировка, cp1251', ready: true },
   { name: 'CBZ', note: 'комиксы', ready: true },
+  { name: 'Markdown', note: 'MD и MARKDOWN', ready: true },
   { name: 'HTML', note: 'сохранённые статьи', ready: true },
   { name: 'MP3', note: 'аудиокниги, M4B', ready: true },
   { name: 'MOBI', note: 'нужен конвертер', ready: false },

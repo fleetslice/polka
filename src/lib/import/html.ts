@@ -1,4 +1,5 @@
 import type { ParsedBook, ParsedChapter } from '../types';
+import { escapeHtml } from './chapters';
 import { decodeText } from './txt';
 
 /** Делит HTML на главы по заголовкам h1/h2 (если их нет — по h3). */
@@ -26,7 +27,7 @@ export function chaptersFromHtml(html: string, fallbackTitle: string): ParsedCha
         html: '',
       };
     } else if (el) cur.html += el.outerHTML;
-    else if (node.nodeType === 3 && node.nodeValue?.trim()) cur.html += `<p>${node.nodeValue}</p>`;
+    else if (node.nodeType === 3 && node.nodeValue?.trim()) cur.html += `<p>${escapeHtml(node.nodeValue)}</p>`;
   }
   out.push(cur);
   return out.filter((c, i) => i > 0 || c.html.replace(/<[^>]+>/g, '').trim().length > 0 || out.length === 1);
@@ -37,6 +38,21 @@ export async function parseHtml(bytes: Uint8Array, fallbackTitle: string, author
   const doc = new DOMParser().parseFromString(text, 'text/html');
   const title = (doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ?? doc.title ?? '').trim() || fallbackTitle;
   const metaAuthor = doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim();
+  // Собственные HTML-книги уже разбиты на главы. Служебные заголовки
+  // не входят в текст, по которому считаются смещения цитат.
+  if (doc.querySelector('meta[name="polka-format"][content="1"]')) {
+    const chapters = [...doc.querySelectorAll('body > main > section[data-title]')].map((section) => {
+      section.querySelector(':scope > h2[data-generated="title"]')?.remove();
+      return {
+        title: section.getAttribute('data-title') || title,
+        level: Math.min(6, Math.max(0, parseInt(section.getAttribute('data-level') ?? '', 10) || 0)),
+        html: section.innerHTML,
+      };
+    });
+    if (chapters.length) return {
+      kind: 'text', title, author: metaAuthor ?? author, lang: doc.documentElement.lang, sourceLabel: 'HTML', chapters,
+    };
+  }
   return { kind: 'text', title, author: metaAuthor || author, sourceLabel: 'HTML', chapters: chaptersFromHtml(text, title) };
 }
 
