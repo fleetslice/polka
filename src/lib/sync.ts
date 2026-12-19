@@ -1,4 +1,4 @@
-import { db, SYNCED_TABLES, type SyncedTable } from './db';
+import { db, libraryOwner, SYNCED_TABLES, type SyncedTable } from './db';
 import type { Synced } from './types';
 
 /**
@@ -31,10 +31,12 @@ const dexieKey = (table: SyncedTable, key: string): string | [string, string] =>
 /** Применяет входящую запись, если она новее локальной. Возвращает true, если запись принята. */
 export async function applyRemote(table: SyncedTable, row: Synced & Record<string, unknown>): Promise<boolean> {
   const t = db.table(table);
-  const local = (await t.get(dexieKey(table, keyOf(table, row)) as never)) as Synced | undefined;
-  if (!remoteWins(local, row)) return false;
-  await t.put(row);
-  return true;
+  return db.transaction('rw', t, async () => {
+    const local = (await t.get(dexieKey(table, keyOf(table, row)) as never)) as Synced | undefined;
+    if (!remoteWins(local, row)) return false;
+    await t.put(row);
+    return true;
+  });
 }
 
 type SupabaseClient = import('@supabase/supabase-js').SupabaseClient;
@@ -49,26 +51,40 @@ export async function supabase(): Promise<SupabaseClient | null> {
   return client;
 }
 
-/** Отправляет очередь изменений. Записи хранятся на сервере как jsonb в таблице records (см. supabase/migrations). */
-export async function pushOutbox(): Promise<number> {
-  const sb = await supabase();
-  if (!sb || !navigator.onLine) return 0;
-  const { data: auth } = await sb.auth.getUser();
-  if (!auth.user) return 0;
-  const items = await db.outbox.orderBy('seq').limit(200).toArray();
+// Фиксируем токен на время обмена. Смена сессии в другой вкладке
+// не должна отправить следующую запись от имени другого владельца.
+export async function exchangeSession() {
+  const auth = await supabase();
+  if (!auth || !libraryOwner) return null;
+  const { data: { session }, error } = await auth.auth.getSession();
+  if (error) throw error;
+  if (!session || session.user.id !== libraryOwner) throw new Error('Сессия изменилась. Обнови страницу.');
+  const { createClient } = await import('@supabase/supabase-js');
+  const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    accessToken: async () => session.access_token,
+  });
+  return { sb, userId: libraryOwner };
+}
+
+export async function pushOutbox(sb: SupabaseClient): Promise<number> {
+  // Снимок очереди: новые правки получают новый seq и остаются на следующий обмен.
+  const items = await db.outbox.orderBy('seq').toArray();
   let sent = 0;
   for (const item of items) {
     if (!SYNCED_TABLES.includes(item.table as SyncedTable)) {
-      await db.outbox.delete(item.seq!);
-      continue;
+      throw new Error('Неизвестная таблица в очереди: ' + item.table);
     }
     const table = item.table as SyncedTable;
     const row = (await db.table(table).get(dexieKey(table, item.key) as never)) as (Synced & Record<string, unknown>) | undefined;
+    if (table === 'books' && row?.deleted) {
+      await db.outbox.delete(item.seq!);
+      continue;
+    }
     if (row) {
       const { error } = await sb.rpc('upsert_record', {
         p_tbl: table, p_key: item.key, p_data: row, p_updated_at: row.updatedAt, p_device_id: row.deviceId,
       });
-      if (error) break; // сеть или сервер недоступны — попробуем позже, порядок сохранится
+      if (error) throw new Error(error.message);
     }
     await db.outbox.delete(item.seq!);
     sent += 1;
@@ -76,21 +92,17 @@ export async function pushOutbox(): Promise<number> {
   return sent;
 }
 
-export async function pullAll(): Promise<number> {
-  const sb = await supabase();
-  if (!sb || !navigator.onLine) return 0;
-  const { data: auth } = await sb.auth.getUser();
-  if (!auth.user) return 0;
+export async function pullAll(sb: SupabaseClient): Promise<number> {
   // Курсор — серверное время приёма записи (synced_at), а не клиентское updated_at:
   // запись, сделанная офлайн «в прошлом», всё равно окажется после курсора, когда доедет до сервера.
-  const since = ((await db.meta.get('sync.cursor'))?.value as string | undefined) ?? '1970-01-01T00:00:00Z';
+  const since = ((await db.meta.get('sync.cursor.v2'))?.value as string | undefined) ?? '1970-01-01T00:00:00Z';
   let applied = 0;
   let from = 0;
   let maxSeen = since;
   for (;;) {
-    const { data, error } = await sb.from('records').select('tbl,data,synced_at').gt('synced_at', since)
-      .order('synced_at').range(from, from + 499);
-    if (error || !data?.length) break;
+    const { data, error } = await sb.from('records').select('tbl,data,synced_at').gte('synced_at', since)
+      .order('synced_at').order('tbl').order('key').range(from, from + 499);
+    if (error || !data) throw new Error(error?.message ?? 'Нет ответа от Supabase.');
     for (const r of data as { tbl: string; data: Synced & Record<string, unknown>; synced_at: string }[]) {
       if (SYNCED_TABLES.includes(r.tbl as SyncedTable) && (await applyRemote(r.tbl as SyncedTable, r.data))) applied += 1;
       if (r.synced_at > maxSeen) maxSeen = r.synced_at;
@@ -98,7 +110,7 @@ export async function pullAll(): Promise<number> {
     if (data.length < 500) break;
     from += 500;
   }
-  await db.meta.put({ key: 'sync.cursor', value: maxSeen });
+  await db.meta.put({ key: 'sync.cursor.v2', value: maxSeen });
   return applied;
 }
 
@@ -132,7 +144,8 @@ export async function signUp(email: string, password: string): Promise<{ error: 
 }
 
 export async function signOut(): Promise<void> {
-  await (await supabase())?.auth.signOut();
+  const result = await (await supabase())?.auth.signOut({ scope: 'local' });
+  if (result?.error) throw result.error;
 }
 
 /** Подписка на вход и выход. Возвращает функцию отписки. */
@@ -151,25 +164,31 @@ export function onAuth(cb: (email: string | null) => void): () => void {
   };
 }
 
-/** Одна попытка обмена: отправить очередь и забрать новое. Возвращает текст ошибки или null. */
-export async function syncNow(): Promise<string | null> {
+let active: Promise<string | null> | undefined;
+
+export function syncNow(): Promise<string | null> {
+  return active ??= exchange().finally(() => { active = undefined; });
+}
+
+async function exchange(): Promise<string | null> {
   try {
-    const sb = await supabase();
-    if (!sb) return 'Синхронизация не настроена.';
-    const { data } = await sb.auth.getSession();
-    if (!data.session) return 'Сначала войди в аккаунт.';
-    const probe = await sb.from('records').select('key').limit(1);
-    if (probe.error) {
-      return /relation|does not exist|schema cache|not find/i.test(probe.error.message)
-        ? 'В базе Supabase нет таблицы records: выполни SQL из supabase/migrations/0001_init.sql в SQL Editor.'
-        : `Supabase ответил ошибкой: ${probe.error.message}`;
+    if (!navigator.onLine) return 'Нет сети. Изменения сохранены на устройстве.';
+    const session = await exchangeSession();
+    if (!session) return 'Сначала войди в аккаунт.';
+    const { sb } = session;
+    await pushOutbox(sb);
+    await pullAll(sb);
+    const { uploadAll } = await import('./cloudFiles');
+    const files = await uploadAll();
+    const pending = await db.outbox.count();
+    if (files.length || pending) {
+      if (pending) files.push('В очереди изменений: ' + pending);
+      return files.join(' · ');
     }
-    await pushOutbox();
-    await pullAll();
     await db.meta.put({ key: 'sync.lastOk', value: Date.now() });
     return null;
   } catch (e) {
-    return e instanceof Error ? e.message : 'Нет связи с сервером.';
+    return e instanceof Error && e.message ? e.message : 'Обмен прерван. Повторим при следующей синхронизации.';
   }
 }
 
@@ -179,29 +198,21 @@ export function startSync(): () => void {
   let stopped = false;
   let channel: { unsubscribe: () => void } | null = null;
   const tick = async (): Promise<void> => {
-    if (stopped) return;
-    try {
-      await pushOutbox();
-      await pullAll();
-      // Файлы книг — в облако, чтобы другие устройства могли их скачать.
-      void import('./cloudFiles').then((m) => m.uploadAll()).catch(() => undefined);
-    } catch {
-      /* попробуем на следующем цикле */
-    }
+    if (!stopped && libraryOwner && navigator.onLine) await syncNow();
   };
   // Канал Realtime открывается после входа (RLS отдаёт строки только владельцу) и закрывается при выходе.
   const stopAuth = onAuth((email) => {
     void (async () => {
       const sb = await supabase();
       if (!sb || stopped) return;
-      if (!email) {
+      if (!email || !libraryOwner) {
         channel?.unsubscribe();
         channel = null;
         return;
       }
-      channel ??= sb.channel('records').on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, (payload) => {
-        const r = payload.new as { tbl?: string; data?: Synced & Record<string, unknown> };
-        if (r?.tbl && r.data && SYNCED_TABLES.includes(r.tbl as SyncedTable)) void applyRemote(r.tbl as SyncedTable, r.data);
+      channel ??= sb.channel('records').on('postgres_changes', { event: '*', schema: 'public', table: 'records', filter: 'user_id=eq.' + libraryOwner }, (payload) => {
+        const r = payload.new as { user_id?: string; tbl?: string; data?: Synced & Record<string, unknown> };
+        if (r?.user_id === libraryOwner && r.tbl && r.data && SYNCED_TABLES.includes(r.tbl as SyncedTable)) void applyRemote(r.tbl as SyncedTable, r.data);
       }).subscribe();
       await tick();
     })();

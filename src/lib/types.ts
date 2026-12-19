@@ -36,6 +36,7 @@ export interface Book extends Synced {
   lang?: string;
   /** Скан PDF, текст которого распознан (OCR): можно смотреть и страницами, и текстом. */
   scan?: boolean;
+  scanOutline?: { title: string; level: number; page: number }[];
 }
 
 export interface Shelf extends Synced {

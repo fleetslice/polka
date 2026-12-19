@@ -59,7 +59,42 @@ export class PolkaDB extends Dexie {
   }
 }
 
-export const db = new PolkaDB();
+export let db = new PolkaDB();
+export let libraryOwner: string | null = null;
+
+// Выбор до монтирования экранов. Старую IndexedDB не копируем и не удаляем.
+// При смене сессии перезагружаем страницу, чтобы завершавшиеся операции
+// старого пользователя не получили ссылку на новую базу.
+export async function selectLibrary(user: { id: string; email?: string } | null): Promise<void> {
+  const legacy = db;
+  const key = 'library.owner';
+  const separate = 'library.separate:' + user?.id;
+  const owner = (await legacy.meta.get(key))?.value;
+  let claim = false;
+  if (user && !owner && !(await legacy.meta.get(separate))) {
+    const populated = await legacy.books.count() || await legacy.notes.count() || await legacy.shelves.count()
+      || await legacy.outbox.filter((item) => item.table !== 'devices').count();
+    claim = !populated || window.confirm(
+      'Привязать местную библиотеку и отправить её в аккаунт ' + (user.email ?? user.id) +
+      '? Подтверждай только для своей библиотеки. При отмене откроется отдельная база, местная останется доступна после выхода.');
+  }
+  const name = await legacy.transaction('rw', legacy.meta, async () => {
+    const current = (await legacy.meta.get(key))?.value;
+    if (!user) return current ? 'polka:guest' : 'polka';
+    if (current === user.id) return 'polka';
+    if (!current && claim && !(await legacy.meta.get(separate))) {
+      await legacy.meta.put({ key, value: user.id });
+      return 'polka';
+    }
+    await legacy.meta.put({ key: separate, value: true });
+    return 'polka:user:' + user.id;
+  });
+  if (name !== legacy.name) {
+    legacy.close();
+    db = new PolkaDB(name);
+  }
+  libraryOwner = user?.id ?? null;
+}
 
 export const uid = (): string =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto

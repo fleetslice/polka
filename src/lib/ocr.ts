@@ -196,10 +196,8 @@ export async function ocrWholeBook(book: Book): Promise<void> {
     } catch {
       /* без оглавления */
     }
-    await convertToText(book, chaptersFromPages(pages, marks, total, book.title));
-    // Распознанное — в облако, чтобы другие устройства не распознавали книгу заново.
-    const all = await db.ocr.where('bookId').equals(book.id).sortBy('page');
-    void import('./cloudFiles').then((m) => m.uploadOcr(book, all.map((p) => ({ page: p.page, lines: p.lines, paragraphs: p.paragraphs })))).catch(() => undefined);
+    await convertToText({ ...book, scanOutline: marks }, chaptersFromPages(pages, marks, total, book.title));
+    // Фоновый обмен отправит архив, даже если сейчас нет сети.
   } finally {
     running.delete(book.id);
     emit();
@@ -207,7 +205,7 @@ export async function ocrWholeBook(book: Book): Promise<void> {
 }
 
 /** Заменяет постраничные «главы» скана текстовыми; позиция и прочитанное переносятся по номерам страниц. */
-async function convertToText(book: Book, parsedChapters: ReturnType<typeof chaptersFromPages>): Promise<void> {
+async function convertToText(book: Book, parsedChapters: ReturnType<typeof chaptersFromPages>, restoring = false): Promise<void> {
   const rec = buildRecords({ kind: 'text', title: book.title, author: book.author, pages: book.pages, sourceLabel: 'PDF → РАСПОЗНАННЫЙ ТЕКСТ', chapters: parsedChapters }, book.id);
   const positions = await db.positions.where('bookId').equals(book.id).toArray();
   const oldChapters = await db.chapters.where('bookId').equals(book.id).sortBy('order');
@@ -217,9 +215,12 @@ async function convertToText(book: Book, parsedChapters: ReturnType<typeof chapt
 
   await db.transaction('rw', [db.books, db.chapters, db.contents, db.chapterProgress, db.positions, db.outbox], async () => {
     await db.chapters.where('bookId').equals(book.id).delete();
-    await db.chapterProgress.where('bookId').equals(book.id).delete();
+
     await db.chapters.bulkPut(rec.chapters);
     await db.contents.bulkPut(rec.contents);
+    // На втором устройстве локаторы уже текстовые. Не пересчитывать их как номера страниц.
+    if (restoring) return;
+    await db.chapterProgress.where('bookId').equals(book.id).delete();
     const now = Date.now();
     const progress: ChapterProgress[] = [];
     for (const c of rec.chapters) {
@@ -232,9 +233,10 @@ async function convertToText(book: Book, parsedChapters: ReturnType<typeof chapt
     if (cur && lastPage) {
       const span = Math.max(1, cur.endPage - cur.startPage + 1);
       const offset = Math.round(((readPage - cur.startPage) / span) * cur.lengthChars);
+      await queue('positions', book.id + '|' + stamp().deviceId);
       await db.positions.put({ ...lastPage, chapterId: cur.id, locator: { chapter: cur.order, offset }, ...stamp() });
     }
-    await db.books.update(book.id, { kind: 'text', scan: true, sourceLabel: 'PDF → РАСПОЗНАННЫЙ ТЕКСТ', lengthChars: rec.lengthChars, ...stamp() });
+    await db.books.update(book.id, { kind: 'text', scan: true, scanOutline: book.scanOutline, sourceLabel: 'PDF → РАСПОЗНАННЫЙ ТЕКСТ', lengthChars: rec.lengthChars, ...stamp() });
     for (const p of progress) await queue('chapterProgress', `${book.id}|${p.chapterId}`);
     await queue('books', book.id);
   });
@@ -251,12 +253,14 @@ export async function ensureScanText(bookId: string): Promise<boolean> {
   let pages = await db.ocr.where('bookId').equals(bookId).sortBy('page');
   if (pages.length < book.pages) {
     const remote = (await (await import('./cloudFiles')).downloadOcr(book)) as { page: number; lines: OcrWord[][]; paragraphs: string[] }[] | null;
-    if (!remote?.length) return false;
+    if (!Array.isArray(remote) || remote.length !== book.pages ||
+        remote.some((p, i) => p?.page !== i + 1 || !Array.isArray(p.lines) || !Array.isArray(p.paragraphs))) return false;
     await db.ocr.bulkPut(remote.map((p) => ({ bookId, page: p.page, lines: p.lines, paragraphs: p.paragraphs })));
+    await db.meta.put({ key: 'cloud.ocr:' + book.id, value: Date.now() });
     pages = await db.ocr.where('bookId').equals(bookId).sortBy('page');
   }
   if (pages.length < book.pages) return false;
   const byPage: string[][] = Array.from({ length: book.pages }, (_, i) => pages.find((p) => p.page === i + 1)?.paragraphs ?? []);
-  await convertToText({ ...book, kind: 'pages' }, chaptersFromPages(byPage, [], book.pages, book.title));
+  await convertToText({ ...book, kind: 'pages' }, chaptersFromPages(byPage, book.scanOutline ?? [], book.pages, book.title), true);
   return true;
 }

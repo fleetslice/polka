@@ -37,6 +37,8 @@ export async function touchDevice(): Promise<void> {
 
 /** Ставит запись в очередь исходящей синхронизации. */
 export async function queue(table: string, key: string): Promise<void> {
-  await db.outbox.where('[table+key]').equals([table, key]).delete();
-  await db.outbox.add({ table, key, updatedAt: Date.now() });
+  await db.transaction('rw', db.outbox, async () => {
+    await db.outbox.where('[table+key]').equals([table, key]).delete();
+    await db.outbox.add({ table, key, updatedAt: Date.now() });
+  });
 }

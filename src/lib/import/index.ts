@@ -175,36 +175,34 @@ export async function importFile(file: File, opts: { shelfId?: string | null; ad
     await setJob(job, 'index', 'Индексирую текст для поиска', 0.6);
     const coverInfo = parsed.cover ? await processCover(parsed.cover) : null;
     const now = Date.now();
-    const book: Book = {
+    const book: Book = attachTo ?? {
       id: bookId,
       title: parsed.title.slice(0, 300),
       author: parsed.author.slice(0, 200),
       format,
-      // Скан, уже распознанный на другом устройстве, остаётся текстовой книгой (текст подтянется из облака).
-      kind: attachTo?.scan && attachTo.kind === 'text' ? 'text' : parsed.kind,
-      sourceLabel: attachTo?.scan ? attachTo.sourceLabel : parsed.sourceLabel,
+      kind: parsed.kind,
+      sourceLabel: parsed.sourceLabel,
       cover: coverInfo?.cover,
       color: coverInfo?.color || colorFor(parsed.title),
       pages: rec.pages,
       size: file.size,
       lengthChars: rec.lengthChars,
-      shelfId: attachTo?.shelfId ?? opts.shelfId ?? null,
-      status: attachTo?.status ?? 'new',
-      progress: attachTo?.progress ?? 0,
-      lastReadAt: attachTo?.lastReadAt,
-      addedFrom: attachTo?.addedFrom ?? opts.addedFrom ?? 'с этого устройства',
+      shelfId: opts.shelfId ?? null,
+      status: 'new',
+      progress: 0,
+      addedFrom: opts.addedFrom ?? 'с этого устройства',
       hash,
-      createdAt: attachTo?.createdAt ?? now,
+      createdAt: now,
       lang: parsed.lang,
-      scan: attachTo?.scan,
       ...stamp(),
     };
     await db.transaction('rw', [db.books, db.files, db.chapters, db.contents, db.outbox], async () => {
-      await db.books.put(book);
+      // Скачивание файла не является правкой метаданных с другого устройства.
+      if (!attachTo) await db.books.put(book);
       await db.files.put({ bookId, name: file.name, type: file.type, blob: new Blob([buf], { type: file.type }) });
       await db.chapters.bulkPut(rec.chapters);
       await db.contents.bulkPut(rec.contents);
-      await queue('books', bookId);
+      if (!attachTo) await queue('books', bookId);
     });
     if (book.scan) await (await import('../ocr')).ensureScanText(bookId).catch(() => false);
     const shelf = book.shelfId ? await db.shelves.get(book.shelfId) : null;

@@ -1,6 +1,7 @@
 import { db } from './db';
+import { sha256 } from './import/detect';
 import { importFile } from './import';
-import { supabase } from './sync';
+import { exchangeSession as session } from './sync';
 import type { Book } from './types';
 
 /**
@@ -13,17 +14,6 @@ export const CLOUD_FILE_LIMIT = 50 * 1024 * 1024;
 
 const pathFor = (userId: string, book: Pick<Book, 'hash'>): string => `${userId}/${book.hash}`;
 
-async function session(): Promise<{ sb: NonNullable<Awaited<ReturnType<typeof supabase>>>; userId: string } | null> {
-  const sb = await supabase();
-  if (!sb) return null;
-  const { data } = await sb.auth.getSession();
-  return data.session ? { sb, userId: data.session.user.id } : null;
-}
-
-export type UploadResult = 'uploaded' | 'already' | 'too-big' | 'no-file' | 'no-session' | 'error';
-/** Текст последней ошибки облака — показывается на экране, чтобы было видно причину. */
-export let lastCloudError = '';
-
 /** Понятное объяснение ошибки Supabase Storage. */
 export function explainStorageError(message: string): string {
   if (/bucket not found/i.test(message)) return 'В Supabase нет хранилища «books»: выполни SQL для хранилища книг в SQL Editor.';
@@ -33,48 +23,47 @@ export function explainStorageError(message: string): string {
   return `Облако ответило ошибкой: ${message}`;
 }
 
-export async function uploadBook(book: Book): Promise<UploadResult> {
-  const mark = `cloud:${book.hash}`;
-  if (await db.meta.get(mark)) return 'already';
+// Отсутствие отметки после ошибки или закрытия вкладки означает повторную попытку.
+// Для старых сканов с полной локальной копией архив также отправляется один раз.
+export async function uploadAll(): Promise<string[]> {
   const s = await session();
-  if (!s) return 'no-session';
-  const file = await db.files.get(book.id);
-  if (!file) return 'no-file';
-  if (file.blob.size > CLOUD_FILE_LIMIT) return 'too-big';
-  const { error } = await s.sb.storage.from(BUCKET).upload(pathFor(s.userId, book), file.blob, {
-    upsert: true, contentType: 'application/octet-stream',
-  });
-  if (error && !/exists|duplicate/i.test(error.message)) {
-    lastCloudError = explainStorageError(error.message);
-    return /too large|maximum allowed size|413/i.test(error.message) ? 'too-big' : 'error';
-  }
-  await db.meta.put({ key: mark, value: Date.now() });
-  return 'uploaded';
-}
-
-/** Загружает в облако все книги, у которых файл есть на этом устройстве. По одной, чтобы не забить сеть. */
-let running = false;
-export async function uploadAll(onProgress?: (done: number, total: number) => void): Promise<{ uploaded: number; tooBig: string[]; failed: number }> {
-  const out = { uploaded: 0, tooBig: [] as string[], failed: 0 };
-  if (running) return out;
-  running = true;
-  try {
-    const books = (await db.books.toArray()).filter((b) => !b.deleted);
-    const local = new Set((await db.files.toCollection().primaryKeys()) as string[]);
-    const todo: Book[] = [];
-    for (const b of books) if (local.has(b.id) && !(await db.meta.get(`cloud:${b.hash}`))) todo.push(b);
-    for (const [i, b] of todo.entries()) {
-      const r = await uploadBook(b);
-      if (r === 'uploaded') out.uploaded += 1;
-      else if (r === 'too-big') out.tooBig.push(b.title);
-      else if (r === 'no-session') break;
-      else if (r === 'error') out.failed += 1;
-      onProgress?.(i + 1, todo.length);
+  if (!s) throw new Error('Войди в аккаунт для отправки файлов.');
+  const issues: string[] = [];
+  const local = new Set(await db.files.toCollection().primaryKeys());
+  for (const book of await db.books.toArray()) {
+    if (book.deleted || !local.has(book.id)) continue;
+    const key = 'cloud:' + book.hash;
+    if (book.size > CLOUD_FILE_LIMIT) {
+      issues.push(book.title + ': больше 50 МБ, файл только на устройстве.');
+      continue;
     }
-  } finally {
-    running = false;
+    if (!(await db.meta.get(key))) {
+      const file = await db.files.get(book.id);
+      if (!file) continue;
+      const { error } = await s.sb.storage.from(BUCKET).upload(pathFor(s.userId, book), file.blob, {
+        upsert: true, contentType: 'application/octet-stream',
+      });
+      if (error) {
+        issues.push(book.title + ': ' + explainStorageError(error.message));
+        continue;
+      }
+      await db.meta.put({ key, value: Date.now() });
+    }
+    const marker = 'cloud.ocr:' + book.id;
+    if (!book.scan || await db.meta.get(marker)) continue;
+    const pages = await db.ocr.where('bookId').equals(book.id).sortBy('page');
+    if (!pages.length || pages.length !== book.pages) {
+      const ready = await (await import('./ocr')).ensureScanText(book.id);
+      if (!ready) issues.push(book.title + ': распознанный текст ещё не получен.');
+      continue;
+    }
+    const body = JSON.stringify(pages.map(({ page, lines, paragraphs }) => ({ page, lines, paragraphs })));
+    const { error } = await s.sb.storage.from(BUCKET).upload(ocrPath(s.userId, book), await gzip(body),
+      { upsert: true, contentType: 'application/gzip' });
+    if (error) issues.push(book.title + ': OCR — ' + error.message);
+    else await db.meta.put({ key: marker, value: Date.now() });
   }
-  return out;
+  return issues;
 }
 
 const EXT: Record<string, string> = { fb2: 'fb2', m4b: 'm4b' };
@@ -129,8 +118,13 @@ export async function downloadBook(book: Book, onStep?: (s: DownloadStep) => voi
     });
   }, 500);
   try {
-    const res = await importFile(new File(parts as BlobPart[], name), { addedFrom: book.addedFrom });
+    const file = new File(parts as BlobPart[], name);
+    if (file.size !== book.size || await sha256(await file.arrayBuffer()) !== book.hash) {
+      return 'Скачанный файл не совпадает с оригиналом. Повтори загрузку.';
+    }
+    const res = await importFile(file, { addedFrom: book.addedFrom });
     if (res.error) return res.error;
+    if (res.bookId !== book.id) return 'Файл не соответствует записи книги.';
   } finally {
     window.clearInterval(poll);
   }
@@ -152,12 +146,6 @@ async function gzip(text: string): Promise<Blob> {
 }
 async function gunzip(blob: Blob): Promise<string> {
   return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text();
-}
-
-export async function uploadOcr(book: Book, pages: unknown): Promise<void> {
-  const s = await session();
-  if (!s || typeof CompressionStream === 'undefined') return;
-  await s.sb.storage.from(BUCKET).upload(ocrPath(s.userId, book), await gzip(JSON.stringify(pages)), { upsert: true, contentType: 'application/gzip' });
 }
 
 export async function downloadOcr(book: Book): Promise<unknown | null> {
